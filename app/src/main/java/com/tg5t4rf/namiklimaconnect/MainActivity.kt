@@ -1,8 +1,20 @@
 package com.tg5t4rf.namiklimaconnect
 
+import android.Manifest
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +43,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -47,29 +63,158 @@ private val Red = Color(0xFFE32636)
 private val White = Color(0xFFF7F7F8)
 
 class MainActivity : ComponentActivity() {
+    private lateinit var permissionLauncher: ActivityResultLauncher<Array<String>>
+    private var bleScanner: BluetoothLeScanner? = null
+    private var scanCallback: ScanCallback? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var stopScanTask: Runnable? = null
+
+    private val foundDevices = mutableStateListOf<String>()
+    private var scanStatus by mutableStateOf("Ready to scan nearby Bluetooth devices")
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        permissionLauncher = registerForActivityResult(
+            ActivityResultContracts.RequestMultiplePermissions()
+        ) { results ->
+            if (results.values.all { it }) {
+                startReadOnlyScan()
+            } else {
+                scanStatus = "Bluetooth scan permission was not granted"
+            }
+        }
+
         setContent {
             MaterialTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = Background
                 ) {
-                    NamiDashboard()
+                    NamiDashboard(
+                        scanStatus = scanStatus,
+                        foundDevices = foundDevices,
+                        onScanClick = { requestScanPermissionAndStart() }
+                    )
                 }
             }
         }
     }
+
+    private fun requestScanPermissionAndStart() {
+        val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            arrayOf(Manifest.permission.BLUETOOTH_SCAN)
+        } else {
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+
+        val missing = permissions.filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+
+        if (missing.isEmpty()) {
+            startReadOnlyScan()
+        } else {
+            permissionLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    @Suppress("MissingPermission")
+    private fun startReadOnlyScan() {
+        stopReadOnlyScan()
+        foundDevices.clear()
+        scanStatus = "Scanning for 10 seconds…"
+
+        val manager = getSystemService(BluetoothManager::class.java)
+        val scanner = manager?.adapter?.bluetoothLeScanner
+        if (scanner == null) {
+            scanStatus = "Bluetooth is unavailable or turned off"
+            return
+        }
+
+        bleScanner = scanner
+        val callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val deviceName = result.scanRecord?.deviceName ?: "Unnamed Bluetooth device"
+                val item = "$deviceName · ${result.rssi} dBm"
+                runOnUiThread {
+                    if (!foundDevices.contains(item)) {
+                        foundDevices.add(item)
+                    }
+                }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                runOnUiThread {
+                    scanStatus = "Bluetooth scan failed (code $errorCode)"
+                }
+            }
+        }
+        scanCallback = callback
+
+        try {
+            scanner.startScan(
+                null,
+                ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
+                    .build(),
+                callback
+            )
+            val stopTask = Runnable {
+                stopReadOnlyScan()
+                if (scanStatus.startsWith("Scanning")) {
+                    scanStatus = if (foundDevices.isEmpty()) {
+                        "Scan finished · no Bluetooth devices detected"
+                    } else {
+                        "Scan finished · ${foundDevices.size} device entries found"
+                    }
+                }
+            }
+            stopScanTask = stopTask
+            mainHandler.postDelayed(stopTask, 10_000L)
+        } catch (securityException: SecurityException) {
+            scanStatus = "Bluetooth permission is required to scan"
+        } catch (exception: Exception) {
+            scanStatus = "Could not start Bluetooth scan"
+        }
+    }
+
+    @Suppress("MissingPermission")
+    private fun stopReadOnlyScan() {
+        stopScanTask?.let(mainHandler::removeCallbacks)
+        stopScanTask = null
+        val scanner = bleScanner
+        val callback = scanCallback
+        if (scanner != null && callback != null) {
+            try {
+                scanner.stopScan(callback)
+            } catch (_: SecurityException) {
+                // The scan may already have been stopped or permission may have changed.
+            } catch (_: Exception) {
+                // Keep the app responsive if Android has already stopped the scan.
+            }
+        }
+        scanCallback = null
+    }
+
+    override fun onDestroy() {
+        stopReadOnlyScan()
+        super.onDestroy()
+    }
 }
 
 @Composable
-private fun NamiDashboard() {
+private fun NamiDashboard(
+    scanStatus: String,
+    foundDevices: List<String>,
+    onScanClick: () -> Unit
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Background)
             .padding(horizontal = 22.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -116,9 +261,43 @@ private fun NamiDashboard() {
                     .padding(start = 10.dp)
             ) {
                 Text("Scooter not connected", color = White, fontWeight = FontWeight.SemiBold)
-                Text("Bluetooth connection is not active", color = Muted, fontSize = 11.sp)
+                Text("Bluetooth scan only · no commands sent", color = Muted, fontSize = 10.sp)
             }
-            Text("OFFLINE", color = Red, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("SCAN", color = Red, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        }
+
+        Button(
+            onClick = onScanClick,
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Red,
+                contentColor = White
+            )
+        ) {
+            Icon(Icons.Default.Bluetooth, contentDescription = null)
+            Text("  Scan for Bluetooth devices", fontWeight = FontWeight.Bold)
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Panel, RoundedCornerShape(16.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("BLUETOOTH SCAN", color = White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            Text(scanStatus, color = Muted, fontSize = 11.sp)
+            if (foundDevices.isNotEmpty()) {
+                foundDevices.take(8).forEach { device ->
+                    Text("•  $device", color = White, fontSize = 12.sp)
+                }
+                Text(
+                    "Nearby devices are not necessarily your NAMI scooter.",
+                    color = Muted,
+                    fontSize = 10.sp
+                )
+            }
         }
 
         Column(
@@ -128,30 +307,16 @@ private fun NamiDashboard() {
                     Brush.verticalGradient(listOf(Color(0xFF20232B), Panel)),
                     RoundedCornerShape(24.dp)
                 )
-                .padding(vertical = 26.dp, horizontal = 18.dp),
+                .padding(vertical = 22.dp, horizontal = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("CURRENT SPEED", color = Muted, fontSize = 11.sp, letterSpacing = 2.sp)
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.Bottom) {
-                Text("0", color = White, fontSize = 76.sp, fontWeight = FontWeight.Light)
-                Text("km/h", color = Muted, fontSize = 16.sp, modifier = Modifier.padding(bottom = 14.dp, start = 8.dp))
+                Text("0", color = White, fontSize = 64.sp, fontWeight = FontWeight.Light)
+                Text("km/h", color = Muted, fontSize = 16.sp, modifier = Modifier.padding(bottom = 12.dp, start = 8.dp))
             }
             Text("DEMO DISPLAY · NOT LIVE DATA", color = Red, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(18.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(5.dp)
-                    .background(Color(0xFF343741), CircleShape)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.04f)
-                        .height(5.dp)
-                        .background(Red, CircleShape)
-                )
-            }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -172,7 +337,6 @@ private fun NamiDashboard() {
         }
 
         Text("QUICK ACCESS", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             QuickAction(
                 modifier = Modifier.weight(1f),
@@ -187,7 +351,6 @@ private fun NamiDashboard() {
         }
 
         Spacer(Modifier.weight(1f))
-
         Text(
             text = "NAMI KLIMA CONNECT  •  VERSION 0.1.0",
             color = Color(0xFF626773),
