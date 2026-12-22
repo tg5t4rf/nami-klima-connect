@@ -70,6 +70,8 @@ class MainActivity : ComponentActivity() {
     private var stopScanTask: Runnable? = null
 
     private val foundDevices = mutableStateListOf<String>()
+    private val devicePositions = mutableMapOf<String, Int>()
+    private var isScanning by mutableStateOf(false)
     private var scanStatus by mutableStateOf("Ready to scan nearby Bluetooth devices")
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -81,6 +83,7 @@ class MainActivity : ComponentActivity() {
             if (results.values.all { it }) {
                 startReadOnlyScan()
             } else {
+                isScanning = false
                 scanStatus = "Bluetooth scan permission was not granted"
             }
         }
@@ -94,6 +97,7 @@ class MainActivity : ComponentActivity() {
                     NamiDashboard(
                         scanStatus = scanStatus,
                         foundDevices = foundDevices,
+                        isScanning = isScanning,
                         onScanClick = { requestScanPermissionAndStart() }
                     )
                 }
@@ -123,11 +127,14 @@ class MainActivity : ComponentActivity() {
     private fun startReadOnlyScan() {
         stopReadOnlyScan()
         foundDevices.clear()
+        devicePositions.clear()
+        isScanning = true
         scanStatus = "Scanning for 10 seconds…"
 
         val manager = getSystemService(BluetoothManager::class.java)
         val scanner = manager?.adapter?.bluetoothLeScanner
         if (scanner == null) {
+            isScanning = false
             scanStatus = "Bluetooth is unavailable or turned off"
             return
         }
@@ -135,17 +142,23 @@ class MainActivity : ComponentActivity() {
         bleScanner = scanner
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val deviceKey = result.device.address
                 val deviceName = result.scanRecord?.deviceName ?: "Unnamed Bluetooth device"
                 val item = "$deviceName · ${result.rssi} dBm"
                 runOnUiThread {
-                    if (!foundDevices.contains(item)) {
+                    val existingPosition = devicePositions[deviceKey]
+                    if (existingPosition == null) {
+                        devicePositions[deviceKey] = foundDevices.size
                         foundDevices.add(item)
+                    } else if (existingPosition < foundDevices.size) {
+                        foundDevices[existingPosition] = item
                     }
                 }
             }
 
             override fun onScanFailed(errorCode: Int) {
                 runOnUiThread {
+                    isScanning = false
                     scanStatus = "Bluetooth scan failed (code $errorCode)"
                 }
             }
@@ -162,6 +175,7 @@ class MainActivity : ComponentActivity() {
             )
             val stopTask = Runnable {
                 stopReadOnlyScan()
+                isScanning = false
                 if (scanStatus.startsWith("Scanning")) {
                     scanStatus = if (foundDevices.isEmpty()) {
                         "Scan finished · no Bluetooth devices detected"
@@ -173,8 +187,10 @@ class MainActivity : ComponentActivity() {
             stopScanTask = stopTask
             mainHandler.postDelayed(stopTask, 10_000L)
         } catch (securityException: SecurityException) {
+            isScanning = false
             scanStatus = "Bluetooth permission is required to scan"
         } catch (exception: Exception) {
+            isScanning = false
             scanStatus = "Could not start Bluetooth scan"
         }
     }
@@ -207,6 +223,7 @@ class MainActivity : ComponentActivity() {
 private fun NamiDashboard(
     scanStatus: String,
     foundDevices: List<String>,
+    isScanning: Boolean,
     onScanClick: () -> Unit
 ) {
     Column(
@@ -268,6 +285,7 @@ private fun NamiDashboard(
 
         Button(
             onClick = onScanClick,
+            enabled = !isScanning,
             modifier = Modifier.fillMaxWidth().height(50.dp),
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(
@@ -276,7 +294,7 @@ private fun NamiDashboard(
             )
         ) {
             Icon(Icons.Default.Bluetooth, contentDescription = null)
-            Text("  Scan for Bluetooth devices", fontWeight = FontWeight.Bold)
+            Text(if (isScanning) "  Scanning…" else "  Scan for Bluetooth devices", fontWeight = FontWeight.Bold)
         }
 
         Column(
