@@ -27,30 +27,37 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -62,43 +69,47 @@ private val Muted = Color(0xFF9297A3)
 private val Red = Color(0xFFE32636)
 private val White = Color(0xFFF7F7F8)
 
+private enum class AppScreen { Dashboard, History, Navigation, Settings, Scooter }
+
 class MainActivity : ComponentActivity() {
     private lateinit var permissionLauncher: ActivityResultLauncher<Array<String>>
     private var bleScanner: BluetoothLeScanner? = null
     private var scanCallback: ScanCallback? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var stopScanTask: Runnable? = null
-
     private val foundDevices = mutableStateListOf<String>()
     private val devicePositions = mutableMapOf<String, Int>()
     private var isScanning by mutableStateOf(false)
     private var scanStatus by mutableStateOf("Ready to scan nearby Bluetooth devices")
+    private var currentScreen by mutableStateOf(AppScreen.Dashboard)
+    private var useMph by mutableStateOf(false)
+    private var notificationsEnabled by mutableStateOf(true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         permissionLauncher = registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
         ) { results ->
-            if (results.values.all { it }) {
-                startReadOnlyScan()
-            } else {
+            if (results.values.all { it }) startReadOnlyScan()
+            else {
                 isScanning = false
                 scanStatus = "Bluetooth scan permission was not granted"
             }
         }
-
         setContent {
             MaterialTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = Background
-                ) {
-                    NamiDashboard(
+                Surface(Modifier.fillMaxSize(), color = Background) {
+                    NamiApp(
+                        screen = currentScreen,
+                        onNavigate = { currentScreen = it },
                         scanStatus = scanStatus,
                         foundDevices = foundDevices,
                         isScanning = isScanning,
-                        onScanClick = { requestScanPermissionAndStart() }
+                        onScanClick = { requestScanPermissionAndStart() },
+                        useMph = useMph,
+                        onUnitChange = { useMph = it },
+                        notificationsEnabled = notificationsEnabled,
+                        onNotificationsChange = { notificationsEnabled = it }
                     )
                 }
             }
@@ -106,21 +117,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestScanPermissionAndStart() {
-        val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
             arrayOf(Manifest.permission.BLUETOOTH_SCAN)
-        } else {
-            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
-        }
-
+        else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         val missing = permissions.filter {
             checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
         }
-
-        if (missing.isEmpty()) {
-            startReadOnlyScan()
-        } else {
-            permissionLauncher.launch(missing.toTypedArray())
-        }
+        if (missing.isEmpty()) startReadOnlyScan()
+        else permissionLauncher.launch(missing.toTypedArray())
     }
 
     @Suppress("MissingPermission")
@@ -130,7 +134,6 @@ class MainActivity : ComponentActivity() {
         devicePositions.clear()
         isScanning = true
         scanStatus = "Scanning for 10 seconds…"
-
         val manager = getSystemService(BluetoothManager::class.java)
         val scanner = manager?.adapter?.bluetoothLeScanner
         if (scanner == null) {
@@ -138,24 +141,20 @@ class MainActivity : ComponentActivity() {
             scanStatus = "Bluetooth is unavailable or turned off"
             return
         }
-
         bleScanner = scanner
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val deviceKey = result.device.address
-                val deviceName = result.scanRecord?.deviceName ?: "Unnamed Bluetooth device"
-                val item = "$deviceName · ${result.rssi} dBm"
+                val key = result.device.address
+                val name = result.scanRecord?.deviceName ?: "Unnamed Bluetooth device"
+                val item = "$name · ${result.rssi} dBm"
                 runOnUiThread {
-                    val existingPosition = devicePositions[deviceKey]
-                    if (existingPosition == null) {
-                        devicePositions[deviceKey] = foundDevices.size
+                    val position = devicePositions[key]
+                    if (position == null) {
+                        devicePositions[key] = foundDevices.size
                         foundDevices.add(item)
-                    } else if (existingPosition < foundDevices.size) {
-                        foundDevices[existingPosition] = item
-                    }
+                    } else if (position < foundDevices.size) foundDevices[position] = item
                 }
             }
-
             override fun onScanFailed(errorCode: Int) {
                 runOnUiThread {
                     isScanning = false
@@ -164,32 +163,27 @@ class MainActivity : ComponentActivity() {
             }
         }
         scanCallback = callback
-
         try {
             scanner.startScan(
                 null,
-                ScanSettings.Builder()
-                    .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
-                    .build(),
+                ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build(),
                 callback
             )
-            val stopTask = Runnable {
+            val task = Runnable {
                 stopReadOnlyScan()
                 isScanning = false
                 if (scanStatus.startsWith("Scanning")) {
-                    scanStatus = if (foundDevices.isEmpty()) {
+                    scanStatus = if (foundDevices.isEmpty())
                         "Scan finished · no Bluetooth devices detected"
-                    } else {
-                        "Scan finished · ${foundDevices.size} device entries found"
-                    }
+                    else "Scan finished · ${foundDevices.size} device entries found"
                 }
             }
-            stopScanTask = stopTask
-            mainHandler.postDelayed(stopTask, 10_000L)
-        } catch (securityException: SecurityException) {
+            stopScanTask = task
+            mainHandler.postDelayed(task, 10_000L)
+        } catch (_: SecurityException) {
             isScanning = false
             scanStatus = "Bluetooth permission is required to scan"
-        } catch (exception: Exception) {
+        } catch (_: Exception) {
             isScanning = false
             scanStatus = "Could not start Bluetooth scan"
         }
@@ -202,13 +196,7 @@ class MainActivity : ComponentActivity() {
         val scanner = bleScanner
         val callback = scanCallback
         if (scanner != null && callback != null) {
-            try {
-                scanner.stopScan(callback)
-            } catch (_: SecurityException) {
-                // The scan may already have been stopped or permission may have changed.
-            } catch (_: Exception) {
-                // Keep the app responsive if Android has already stopped the scan.
-            }
+            try { scanner.stopScan(callback) } catch (_: Exception) { }
         }
         scanCallback = null
     }
@@ -220,202 +208,187 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun NamiDashboard(
+private fun NamiApp(
+    screen: AppScreen,
+    onNavigate: (AppScreen) -> Unit,
     scanStatus: String,
     foundDevices: List<String>,
     isScanning: Boolean,
-    onScanClick: () -> Unit
+    onScanClick: () -> Unit,
+    useMph: Boolean,
+    onUnitChange: (Boolean) -> Unit,
+    notificationsEnabled: Boolean,
+    onNotificationsChange: (Boolean) -> Unit
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Background)
-            .padding(horizontal = 22.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        Modifier.fillMaxSize().background(Background).padding(horizontal = 20.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column {
-                Text(
-                    text = "NAMI",
-                    color = White,
-                    fontSize = 25.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 3.sp
-                )
-                Text(
-                    text = "KLIMA CONNECT",
-                    color = Muted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 2.sp
-                )
+                Text("NAMI", color = White, fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
+                Text("KLIMA CONNECT", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
             }
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .border(1.dp, Color(0xFF343741), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.Tune, contentDescription = "Settings", tint = White)
+            Text("V 0.2.0", color = Muted, fontSize = 10.sp)
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            when (screen) {
+                AppScreen.Dashboard -> DashboardScreen(scanStatus, foundDevices, isScanning, onScanClick, useMph, onNavigate)
+                AppScreen.History -> HistoryScreen(onNavigate)
+                AppScreen.Navigation -> NavigationScreen(onNavigate)
+                AppScreen.Settings -> SettingsScreen(useMph, onUnitChange, notificationsEnabled, onNotificationsChange, onNavigate)
+                AppScreen.Scooter -> ScooterScreen(scanStatus, onNavigate, onScanClick, isScanning)
             }
         }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            NavButton("Home", Icons.Default.Home, screen == AppScreen.Dashboard, Modifier.weight(1f)) { onNavigate(AppScreen.Dashboard) }
+            NavButton("History", Icons.Default.History, screen == AppScreen.History, Modifier.weight(1f)) { onNavigate(AppScreen.History) }
+            NavButton("Navigate", Icons.Default.Directions, screen == AppScreen.Navigation, Modifier.weight(1f)) { onNavigate(AppScreen.Navigation) }
+            NavButton("Scooter", Icons.Default.Bluetooth, screen == AppScreen.Scooter, Modifier.weight(1f)) { onNavigate(AppScreen.Scooter) }
+            NavButton("Settings", Icons.Default.Tune, screen == AppScreen.Settings, Modifier.weight(1f)) { onNavigate(AppScreen.Settings) }
+        }
+    }
+}
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF241116), RoundedCornerShape(14.dp))
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Default.Bluetooth, contentDescription = null, tint = Red)
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 10.dp)
-            ) {
+@Composable
+private fun DashboardScreen(
+    scanStatus: String, foundDevices: List<String>, isScanning: Boolean, onScanClick: () -> Unit,
+    useMph: Boolean, onNavigate: (AppScreen) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("YOUR RIDE", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+        Row(Modifier.fillMaxWidth().background(Color(0xFF241116), RoundedCornerShape(14.dp)).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Bluetooth, null, tint = Red)
+            Column(Modifier.weight(1f).padding(start = 10.dp)) {
                 Text("Scooter not connected", color = White, fontWeight = FontWeight.SemiBold)
-                Text("Bluetooth scan only · no commands sent", color = Muted, fontSize = 10.sp)
+                Text("Read-only Bluetooth discovery", color = Muted, fontSize = 10.sp)
             }
-            Text("SCAN", color = Red, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("OFFLINE", color = Red, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
-
-        Button(
-            onClick = onScanClick,
-            enabled = !isScanning,
-            modifier = Modifier.fillMaxWidth().height(50.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Red,
-                contentColor = White
-            )
-        ) {
-            Icon(Icons.Default.Bluetooth, contentDescription = null)
-            Text(if (isScanning) "  Scanning…" else "  Scan for Bluetooth devices", fontWeight = FontWeight.Bold)
+        Button(onClick = onScanClick, enabled = !isScanning, modifier = Modifier.fillMaxWidth().height(48.dp),
+            shape = RoundedCornerShape(13.dp), colors = ButtonDefaults.buttonColors(containerColor = Red, contentColor = White)) {
+            Icon(Icons.Default.Bluetooth, null)
+            Text(if (isScanning) "  Scanning…" else "  Scan for scooter", fontWeight = FontWeight.Bold)
         }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Panel, RoundedCornerShape(16.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text("BLUETOOTH SCAN", color = White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-            Text(scanStatus, color = Muted, fontSize = 11.sp)
-            if (foundDevices.isNotEmpty()) {
-                foundDevices.take(8).forEach { device ->
-                    Text("•  $device", color = White, fontSize = 12.sp)
-                }
-                Text(
-                    "Nearby devices are not necessarily your NAMI scooter.",
-                    color = Muted,
-                    fontSize = 10.sp
-                )
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(listOf(Color(0xFF20232B), Panel)),
-                    RoundedCornerShape(24.dp)
-                )
-                .padding(vertical = 22.dp, horizontal = 18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
+        Text(scanStatus, color = Muted, fontSize = 11.sp)
+        foundDevices.take(6).forEach { Text("•  $it", color = White, fontSize = 12.sp) }
+        if (foundDevices.isNotEmpty()) Text("A nearby device is not confirmed to be your scooter.", color = Muted, fontSize = 10.sp)
+        Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xFF20232B), Panel)), RoundedCornerShape(22.dp)).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("CURRENT SPEED", color = Muted, fontSize = 11.sp, letterSpacing = 2.sp)
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text("0", color = White, fontSize = 64.sp, fontWeight = FontWeight.Light)
-                Text("km/h", color = Muted, fontSize = 16.sp, modifier = Modifier.padding(bottom = 12.dp, start = 8.dp))
-            }
-            Text("DEMO DISPLAY · NOT LIVE DATA", color = Red, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("--", color = White, fontSize = 62.sp, fontWeight = FontWeight.Light)
+            Text(if (useMph) "mph" else "km/h", color = Muted, fontSize = 14.sp)
+            Text("WAITING FOR VERIFIED LIVE DATA", color = Red, fontSize = 9.sp, fontWeight = FontWeight.Bold)
         }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            MetricCard(
-                modifier = Modifier.weight(1f),
-                title = "BATTERY",
-                value = "--",
-                unit = "not connected",
-                icon = Icons.Default.BatteryChargingFull
-            )
-            MetricCard(
-                modifier = Modifier.weight(1f),
-                title = "RANGE",
-                value = "--",
-                unit = "estimate unavailable",
-                icon = Icons.Default.Speed
-            )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MetricCard(Modifier.weight(1f), "BATTERY", "--", "Not connected", Icons.Default.BatteryChargingFull)
+            MetricCard(Modifier.weight(1f), "RANGE", "--", "Not available", Icons.Default.Speed)
         }
-
         Text("QUICK ACCESS", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            QuickAction(
-                modifier = Modifier.weight(1f),
-                label = "Ride history",
-                icon = Icons.Default.History
-            )
-            QuickAction(
-                modifier = Modifier.weight(1f),
-                label = "Navigation",
-                icon = Icons.Default.Directions
-            )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { onNavigate(AppScreen.History) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Panel)) { Icon(Icons.Default.History, null, tint = Red); Text(" History", color = White) }
+            Button(onClick = { onNavigate(AppScreen.Navigation) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Panel)) { Icon(Icons.Default.Directions, null, tint = Red); Text(" Map", color = White) }
         }
-
-        Spacer(Modifier.weight(1f))
-        Text(
-            text = "NAMI KLIMA CONNECT  •  VERSION 0.1.0",
-            color = Color(0xFF626773),
-            fontSize = 9.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
-        )
+        Button(onClick = { onNavigate(AppScreen.Settings) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Panel)) {
+            Icon(Icons.Default.Tune, null, tint = Red); Text(" App settings", color = White)
+        }
     }
 }
 
 @Composable
-private fun MetricCard(
-    modifier: Modifier = Modifier,
-    title: String,
-    value: String,
-    unit: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector
+private fun HistoryScreen(onNavigate: (AppScreen) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        ScreenTitle("RIDE HISTORY", "Your previous rides will appear here.")
+        InfoPanel("No rides recorded yet", "Ride history will become available after the app can reliably read real ride data from the scooter. We will not invent distance, speed or trip records.")
+        Button(onClick = { onNavigate(AppScreen.Dashboard) }, colors = ButtonDefaults.buttonColors(containerColor = Red)) { Text("Back to dashboard") }
+    }
+}
+
+@Composable
+private fun NavigationScreen(onNavigate: (AppScreen) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        ScreenTitle("NAVIGATION", "Route planning")
+        InfoPanel("Navigation setup", "A map and route planning can be added in a later stage. This version does not yet provide live maps, GPS tracking or turn-by-turn directions.")
+        Text("For safety, set your route before starting to ride. Do not use the phone while moving.", color = Muted, fontSize = 12.sp)
+        Button(onClick = { onNavigate(AppScreen.Dashboard) }, colors = ButtonDefaults.buttonColors(containerColor = Red)) { Text("Back to dashboard") }
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    useMph: Boolean, onUnitChange: (Boolean) -> Unit,
+    notificationsEnabled: Boolean, onNotificationsChange: (Boolean) -> Unit,
+    onNavigate: (AppScreen) -> Unit
 ) {
-    Column(
-        modifier = modifier
-            .background(Panel, RoundedCornerShape(18.dp))
-            .padding(16.dp)
-    ) {
-        Icon(icon, contentDescription = null, tint = Red, modifier = Modifier.size(21.dp))
-        Spacer(Modifier.height(14.dp))
-        Text(title, color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-        Text(value, color = White, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        ScreenTitle("SETTINGS", "Customize the app")
+        Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Speed unit", color = White, fontWeight = FontWeight.SemiBold)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(if (useMph) "Miles per hour (mph)" else "Kilometers per hour (km/h)", color = Muted, fontSize = 12.sp)
+                Switch(checked = useMph, onCheckedChange = onUnitChange)
+            }
+        }
+        Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("App notifications", color = White, fontWeight = FontWeight.SemiBold)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Enable notifications", color = Muted, fontSize = 12.sp)
+                Switch(checked = notificationsEnabled, onCheckedChange = onNotificationsChange)
+            }
+        }
+        InfoPanel("Scooter settings", "Only verified, safe information will be shown here. Motor, brake, speed-limit and riding-control commands are not available in this app.")
+        Button(onClick = { onNavigate(AppScreen.Dashboard) }, colors = ButtonDefaults.buttonColors(containerColor = Red)) { Text("Save and return") }
+    }
+}
+
+@Composable
+private fun ScooterScreen(scanStatus: String, onNavigate: (AppScreen) -> Unit, onScanClick: () -> Unit, isScanning: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        ScreenTitle("MY NAMI KLIMA", "Scooter connection and status")
+        InfoPanel("Connection status", scanStatus)
+        Button(onClick = onScanClick, enabled = !isScanning, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Red)) {
+            Icon(Icons.Default.Bluetooth, null); Text(if (isScanning) "Scanning…" else "Scan for Bluetooth devices")
+        }
+        InfoPanel("Scooter controls", "This screen is for safe status information. It will not send throttle, brake, motor or speed-limit commands.")
+        InfoPanel("Next development step", "Identify the scooter's Bluetooth service and verify which read-only data fields are supported.")
+        OutlinedButton(onClick = { onNavigate(AppScreen.Settings) }, modifier = Modifier.fillMaxWidth()) { Text("Open app settings", color = White) }
+    }
+}
+
+@Composable
+private fun ScreenTitle(title: String, subtitle: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(title, color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+        Text(subtitle, color = Muted, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun InfoPanel(title: String, body: String) {
+    Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Text(title, color = White, fontWeight = FontWeight.SemiBold)
+        Text(body, color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+    }
+}
+
+@Composable
+private fun NavButton(label: String, icon: ImageVector, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    OutlinedButton(onClick = onClick, modifier = modifier.height(48.dp), shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = if (selected) Color(0xFF32141A) else Panel, contentColor = if (selected) Red else Muted),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp, vertical = 4.dp)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Icon(icon, contentDescription = label, modifier = Modifier.size(17.dp))
+            Text(label, fontSize = 8.sp, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun MetricCard(modifier: Modifier, title: String, value: String, unit: String, icon: ImageVector) {
+    Column(modifier.background(Panel, RoundedCornerShape(16.dp)).padding(14.dp)) {
+        Icon(icon, null, tint = Red, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.height(10.dp))
+        Text(title, color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Text(value, color = White, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
         Text(unit, color = Muted, fontSize = 10.sp)
-    }
-}
-
-@Composable
-private fun QuickAction(
-    modifier: Modifier = Modifier,
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector
-) {
-    Button(
-        onClick = { },
-        modifier = modifier.height(58.dp),
-        shape = RoundedCornerShape(16.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = Panel,
-            contentColor = White
-        )
-    ) {
-        Icon(icon, contentDescription = null, tint = Red)
-        Text(label, modifier = Modifier.padding(start = 8.dp), fontSize = 12.sp)
     }
 }
