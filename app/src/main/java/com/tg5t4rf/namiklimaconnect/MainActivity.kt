@@ -275,8 +275,7 @@ private fun NamiApp(
     isScanning: Boolean,
     onScanClick: () -> Unit,
     useMph: Boolean,
-    onUnitChange: (Boolean) -> Unit,
-    onOpenMaps: () -> Unit
+    onUnitChange: (Boolean) -> Unit
 ) {
     Column(
         Modifier.fillMaxSize().background(Background).padding(horizontal = 20.dp, vertical = 18.dp),
