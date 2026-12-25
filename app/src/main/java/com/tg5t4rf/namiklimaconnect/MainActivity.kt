@@ -1,6 +1,8 @@
 package com.tg5t4rf.namiklimaconnect
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
@@ -84,9 +86,12 @@ class MainActivity : ComponentActivity() {
     private var currentScreen by mutableStateOf(AppScreen.Dashboard)
     private var useMph by mutableStateOf(false)
     private var notificationsEnabled by mutableStateOf(true)
+    private val preferences by lazy { getSharedPreferences("nami_settings", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        useMph = preferences.getBoolean("use_mph", false)
+        notificationsEnabled = preferences.getBoolean("notifications_enabled", true)
         permissionLauncher = registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
         ) { results ->
@@ -107,13 +112,20 @@ class MainActivity : ComponentActivity() {
                         isScanning = isScanning,
                         onScanClick = { requestScanPermissionAndStart() },
                         useMph = useMph,
-                        onUnitChange = { useMph = it },
+                        onUnitChange = { useMph = it; preferences.edit().putBoolean("use_mph", it).apply() },
                         notificationsEnabled = notificationsEnabled,
-                        onNotificationsChange = { notificationsEnabled = it }
+                        onNotificationsChange = { notificationsEnabled = it; preferences.edit().putBoolean("notifications_enabled", it).apply() },
+                        onOpenMaps = { openMaps() }
                     )
                 }
             }
         }
+    }
+
+    private fun openMaps() {
+        val uri = Uri.parse("https://www.google.com/maps/dir/?api=1&travelmode=bicycling")
+        val intent = Intent(Intent.ACTION_VIEW, uri)
+        if (intent.resolveActivity(packageManager) != null) startActivity(intent)
     }
 
     private fun requestScanPermissionAndStart() {
@@ -218,7 +230,8 @@ private fun NamiApp(
     useMph: Boolean,
     onUnitChange: (Boolean) -> Unit,
     notificationsEnabled: Boolean,
-    onNotificationsChange: (Boolean) -> Unit
+    onNotificationsChange: (Boolean) -> Unit,
+    onOpenMaps: () -> Unit
 ) {
     Column(
         Modifier.fillMaxSize().background(Background).padding(horizontal = 20.dp, vertical = 18.dp),
@@ -235,7 +248,7 @@ private fun NamiApp(
             when (screen) {
                 AppScreen.Dashboard -> DashboardScreen(scanStatus, foundDevices, isScanning, onScanClick, useMph, onNavigate)
                 AppScreen.History -> HistoryScreen(onNavigate)
-                AppScreen.Navigation -> NavigationScreen(onNavigate)
+                AppScreen.Navigation -> NavigationScreen(onNavigate, onOpenMaps)
                 AppScreen.Settings -> SettingsScreen(useMph, onUnitChange, notificationsEnabled, onNotificationsChange, onNavigate)
                 AppScreen.Scooter -> ScooterScreen(scanStatus, onNavigate, onScanClick, isScanning)
             }
@@ -304,11 +317,12 @@ private fun HistoryScreen(onNavigate: (AppScreen) -> Unit) {
 }
 
 @Composable
-private fun NavigationScreen(onNavigate: (AppScreen) -> Unit) {
+private fun NavigationScreen(onNavigate: (AppScreen) -> Unit, onOpenMaps: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         ScreenTitle("NAVIGATION", "Route planning")
         InfoPanel("Navigation setup", "A map and route planning can be added in a later stage. This version does not yet provide live maps, GPS tracking or turn-by-turn directions.")
         Text("For safety, set your route before starting to ride. Do not use the phone while moving.", color = Muted, fontSize = 12.sp)
+        Button(onClick = onOpenMaps, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Red)) { Icon(Icons.Default.Directions, null); Text(" Open Google Maps") }
         Button(onClick = { onNavigate(AppScreen.Dashboard) }, colors = ButtonDefaults.buttonColors(containerColor = Red)) { Text("Back to dashboard") }
     }
 }
