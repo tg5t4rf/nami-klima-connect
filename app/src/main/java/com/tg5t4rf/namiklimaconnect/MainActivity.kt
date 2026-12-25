@@ -119,7 +119,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openMaps() {
-        val uri = Uri.parse("https://www.google.com/maps/dir/?api=1&travelmode=bicycling")
+        val uri = Uri.parse("https://www.google.com/maps/dir/?api=1")
         val intent = Intent(Intent.ACTION_VIEW, uri)
         if (intent.resolveActivity(packageManager) != null) startActivity(intent)
     }
