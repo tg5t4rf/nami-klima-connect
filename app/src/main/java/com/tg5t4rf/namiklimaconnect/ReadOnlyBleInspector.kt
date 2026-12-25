@@ -31,7 +31,7 @@ internal class ReadOnlyBleInspector(
         onServices(emptyList())
         onStatus("Connecting to selected Bluetooth device…")
         try {
-            gatt = device.connectGatt(context, false, object : BluetoothGattCallback() {
+            val connectedGatt = device.connectGatt(context, false, object : BluetoothGattCallback() {
                 override fun onConnectionStateChange(
                     bluetoothGatt: BluetoothGatt,
                     status: Int,
@@ -90,6 +90,11 @@ internal class ReadOnlyBleInspector(
                     onStatus("Connected · ${bluetoothGatt.services.size} services found · inspection only")
                 }
             })
+            if (connectedGatt == null) {
+                onStatus("Could not open a Bluetooth connection to this device")
+                return
+            }
+            gatt = connectedGatt
             val timeout = Runnable {
                 connectionTimedOut = true
                 onStatus("Connection timed out · check that the device is nearby and available")
@@ -113,6 +118,7 @@ internal class ReadOnlyBleInspector(
 
     @SuppressLint("MissingPermission")
     fun close() {
+        connectionTimedOut = true
         cancelConnectionTimeout()
         try {
             gatt?.disconnect()
