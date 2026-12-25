@@ -19,6 +19,7 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,6 +81,10 @@ class MainActivity : ComponentActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var stopScanTask: Runnable? = null
     private val foundDevices = mutableStateListOf<String>()
+    private val deviceAddresses = mutableStateListOf<String>()
+    private val gattServices = mutableStateListOf<String>()
+    private var gattStatus by mutableStateOf("Not connected")
+    private var bleInspector: ReadOnlyBleInspector? = null
     private val devicePositions = mutableMapOf<String, Int>()
     private var isScanning by mutableStateOf(false)
     private var scanStatus by mutableStateOf("Ready to scan nearby Bluetooth devices")
@@ -107,6 +112,10 @@ class MainActivity : ComponentActivity() {
                         onNavigate = { currentScreen = it },
                         scanStatus = scanStatus,
                         foundDevices = foundDevices,
+                        deviceAddresses = deviceAddresses,
+                        onDeviceSelected = { connectToSelectedDevice(it) },
+                        gattStatus = gattStatus,
+                        gattServices = gattServices,
                         isScanning = isScanning,
                         onScanClick = { requestScanPermissionAndStart() },
                         useMph = useMph,
@@ -124,6 +133,32 @@ class MainActivity : ComponentActivity() {
         if (intent.resolveActivity(packageManager) != null) startActivity(intent)
     }
 
+    private fun connectToSelectedDevice(address: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            scanStatus = "Bluetooth connect permission is required. Scan again and allow it."
+            return
+        }
+        val device = try {
+            getSystemService(BluetoothManager::class.java)?.adapter?.getRemoteDevice(address)
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+        if (device == null) {
+            gattStatus = "Could not select this device. Scan again."
+            return
+        }
+        if (isScanning) stopReadOnlyScan()
+        bleInspector?.close()
+        bleInspector = ReadOnlyBleInspector(
+            context = this,
+            onStatus = { value -> runOnUiThread { gattStatus = value } },
+            onServices = { values -> runOnUiThread { gattServices.clear(); gattServices.addAll(values) } }
+        ).also { inspector -> inspector.connect(device) }
+    }
+
     private fun requestScanPermissionAndStart() {
         val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
             arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
@@ -139,6 +174,7 @@ class MainActivity : ComponentActivity() {
     private fun startReadOnlyScan() {
         stopReadOnlyScan()
         foundDevices.clear()
+        deviceAddresses.clear()
         devicePositions.clear()
         isScanning = true
         scanStatus = "Scanning for 10 seconds…"
@@ -159,6 +195,7 @@ class MainActivity : ComponentActivity() {
                     val position = devicePositions[key]
                     if (position == null) {
                         devicePositions[key] = foundDevices.size
+                        deviceAddresses.add(key)
                         foundDevices.add(item)
                     } else if (position < foundDevices.size) foundDevices[position] = item
                 }
@@ -210,6 +247,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        bleInspector?.close()
+        bleInspector = null
         if (isScanning) {
             stopReadOnlyScan()
             isScanning = false
@@ -220,6 +259,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         stopReadOnlyScan()
+        bleInspector?.close()
+        bleInspector = null
         super.onDestroy()
     }
 }
@@ -230,6 +271,10 @@ private fun NamiApp(
     onNavigate: (AppScreen) -> Unit,
     scanStatus: String,
     foundDevices: List<String>,
+    deviceAddresses: List<String>,
+    onDeviceSelected: (String) -> Unit,
+    gattStatus: String,
+    gattServices: List<String>,
     isScanning: Boolean,
     onScanClick: () -> Unit,
     useMph: Boolean,
@@ -249,11 +294,11 @@ private fun NamiApp(
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             when (screen) {
-                AppScreen.Dashboard -> DashboardScreen(scanStatus, foundDevices, isScanning, onScanClick, useMph, onNavigate)
+                AppScreen.Dashboard -> DashboardScreen(scanStatus, foundDevices, deviceAddresses, onDeviceSelected, gattStatus, gattServices, isScanning, onScanClick, useMph, onNavigate)
                 AppScreen.History -> HistoryScreen(onNavigate)
                 AppScreen.Navigation -> NavigationScreen(onNavigate, onOpenMaps)
                 AppScreen.Settings -> SettingsScreen(useMph, onUnitChange, onNavigate)
-                AppScreen.Scooter -> ScooterScreen(scanStatus, onNavigate, onScanClick, isScanning)
+                AppScreen.Scooter -> ScooterScreen(scanStatus, onNavigate, onScanClick, isScanning, gattStatus, gattServices)
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -268,7 +313,9 @@ private fun NamiApp(
 
 @Composable
 private fun DashboardScreen(
-    scanStatus: String, foundDevices: List<String>, isScanning: Boolean, onScanClick: () -> Unit,
+    scanStatus: String, foundDevices: List<String>, deviceAddresses: List<String>,
+    onDeviceSelected: (String) -> Unit, gattStatus: String, gattServices: List<String>,
+    isScanning: Boolean, onScanClick: () -> Unit,
     useMph: Boolean, onNavigate: (AppScreen) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -287,8 +334,20 @@ private fun DashboardScreen(
             Text(if (isScanning) "  Scanning…" else "  Scan for scooter", fontWeight = FontWeight.Bold)
         }
         Text(scanStatus, color = Muted, fontSize = 11.sp)
-        foundDevices.take(6).forEach { Text("•  $it", color = White, fontSize = 12.sp) }
-        if (foundDevices.isNotEmpty()) Text("A nearby device is not confirmed to be your scooter.", color = Muted, fontSize = 10.sp)
+        foundDevices.take(8).forEachIndexed { index, item ->
+            val address = deviceAddresses.getOrNull(index)
+            Text(
+                "•  $item · tap to inspect",
+                color = White,
+                fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth().clickable(enabled = address != null) {
+                    address?.let(onDeviceSelected)
+                }.padding(vertical = 5.dp)
+            )
+        }
+        if (foundDevices.isNotEmpty()) Text("Select a device to inspect its Bluetooth services. Nearby devices are not automatically confirmed as your scooter.", color = Muted, fontSize = 10.sp)
+        InfoPanel("Bluetooth connection", gattStatus)
+        gattServices.take(12).forEach { Text(it, color = Muted, fontSize = 10.sp) }
         Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xFF20232B), Panel)), RoundedCornerShape(22.dp)).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("CURRENT SPEED", color = Muted, fontSize = 11.sp, letterSpacing = 2.sp)
             Text("--", color = White, fontSize = 62.sp, fontWeight = FontWeight.Light)
@@ -352,10 +411,12 @@ private fun SettingsScreen(
 }
 
 @Composable
-private fun ScooterScreen(scanStatus: String, onNavigate: (AppScreen) -> Unit, onScanClick: () -> Unit, isScanning: Boolean) {
+private fun ScooterScreen(scanStatus: String, onNavigate: (AppScreen) -> Unit, onScanClick: () -> Unit, isScanning: Boolean, gattStatus: String, gattServices: List<String>) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         ScreenTitle("MY NAMI KLIMA", "Scooter connection and status")
-        InfoPanel("Connection status", scanStatus)
+        InfoPanel("Scan status", scanStatus)
+        InfoPanel("Bluetooth connection", gattStatus)
+        gattServices.take(20).forEach { Text(it, color = Muted, fontSize = 10.sp) }
         Button(onClick = onScanClick, enabled = !isScanning, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Red)) {
             Icon(Icons.Default.Bluetooth, null); Text(if (isScanning) "Scanning…" else "Scan for Bluetooth devices")
         }
