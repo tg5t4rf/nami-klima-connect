@@ -1,8 +1,6 @@
 package com.tg5t4rf.namiklimaconnect
 
 import android.Manifest
-import android.content.Intent
-import android.net.Uri
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
@@ -72,7 +70,7 @@ private val Muted = Color(0xFF9297A3)
 private val Red = Color(0xFFE32636)
 private val White = Color(0xFFF7F7F8)
 
-private enum class AppScreen { Dashboard, History, Navigation, Settings, Scooter }
+internal enum class AppScreen { Dashboard, History, Navigation, Settings, Scooter }
 
 class MainActivity : ComponentActivity() {
     private lateinit var permissionLauncher: ActivityResultLauncher<Array<String>>
@@ -120,17 +118,10 @@ class MainActivity : ComponentActivity() {
                         onScanClick = { requestScanPermissionAndStart() },
                         useMph = useMph,
                         onUnitChange = { useMph = it; preferences.edit().putBoolean("use_mph", it).apply() },
-                        onOpenMaps = { openMaps() }
                     )
                 }
             }
         }
-    }
-
-    private fun openMaps() {
-        val uri = Uri.parse("https://www.google.com/maps/dir/?api=1")
-        val intent = Intent(Intent.ACTION_VIEW, uri)
-        if (intent.resolveActivity(packageManager) != null) startActivity(intent)
     }
 
     private fun connectToSelectedDevice(address: String) {
@@ -302,7 +293,7 @@ private fun NamiApp(
             when (screen) {
                 AppScreen.Dashboard -> DashboardScreen(scanStatus, foundDevices, deviceAddresses, onDeviceSelected, gattStatus, gattServices, isScanning, onScanClick, useMph, onNavigate)
                 AppScreen.History -> HistoryScreen(onNavigate)
-                AppScreen.Navigation -> NavigationScreen(onNavigate, onOpenMaps)
+                AppScreen.Navigation -> NavigationScreen(onNavigate)
                 AppScreen.Settings -> SettingsScreen(useMph, onUnitChange, onNavigate)
                 AppScreen.Scooter -> ScooterScreen(scanStatus, onNavigate, onScanClick, isScanning, gattStatus, gattServices)
             }
@@ -389,17 +380,6 @@ private fun HistoryScreen(onNavigate: (AppScreen) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         ScreenTitle("RIDE HISTORY", "Your previous rides will appear here.")
         InfoPanel("No rides recorded yet", "Ride history will become available after the app can reliably read real ride data from the scooter. We will not invent distance, speed or trip records.")
-        Button(onClick = { onNavigate(AppScreen.Dashboard) }, colors = ButtonDefaults.buttonColors(containerColor = Red)) { Text("Back to dashboard") }
-    }
-}
-
-@Composable
-private fun NavigationScreen(onNavigate: (AppScreen) -> Unit, onOpenMaps: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        ScreenTitle("NAVIGATION", "Route planning")
-        InfoPanel("Navigation setup", "Google Maps opens as a separate app. Enter your destination there. This app does not yet provide live scooter maps, GPS tracking or turn-by-turn directions.")
-        Text("Set your destination before starting to ride. Do not use the phone while moving.", color = Muted, fontSize = 12.sp)
-        Button(onClick = onOpenMaps, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Red)) { Icon(Icons.Default.Directions, null); Text(" Open Google Maps") }
         Button(onClick = { onNavigate(AppScreen.Dashboard) }, colors = ButtonDefaults.buttonColors(containerColor = Red)) { Text("Back to dashboard") }
     }
 }
