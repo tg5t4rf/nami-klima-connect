@@ -4,15 +4,19 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothProfile
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import java.util.ArrayDeque
+import java.util.UUID
 
 /**
- * Read-only BLE GATT discovery. It lists service and characteristic UUIDs
- * and their read/notify/indicate capabilities. It never reads or writes
- * characteristic values and never sends scooter-control commands.
+ * Read-only BLE inspection. Reads readable characteristics and subscribes to
+ * standard notifications/indications. It never writes scooter control values.
  */
 internal class ReadOnlyBleInspector(
     private val context: Context,
@@ -23,11 +27,14 @@ internal class ReadOnlyBleInspector(
     private val mainHandler = Handler(Looper.getMainLooper())
     private var connectionTimeout: Runnable? = null
     @Volatile private var connectionTimedOut = false
+    private val readQueue = ArrayDeque<BluetoothGattCharacteristic>()
+    private val displayLines = mutableListOf<String>()
 
     @SuppressLint("MissingPermission")
     fun connect(device: BluetoothDevice) {
         close()
         connectionTimedOut = false
+        displayLines.clear()
         onServices(emptyList())
         onStatus("Connecting to selected Bluetooth device…")
         try {
@@ -46,7 +53,7 @@ internal class ReadOnlyBleInspector(
                     }
                     when (newState) {
                         BluetoothProfile.STATE_CONNECTED -> {
-                            onStatus("Connected · discovering services…")
+                            onStatus("Connected · discovering scooter services…")
                             try {
                                 bluetoothGatt.discoverServices()
                             } catch (_: SecurityException) {
@@ -64,30 +71,67 @@ internal class ReadOnlyBleInspector(
                     }
                 }
 
-                override fun onServicesDiscovered(
-                    bluetoothGatt: BluetoothGatt,
-                    status: Int
-                ) {
+                override fun onServicesDiscovered(bluetoothGatt: BluetoothGatt, status: Int) {
                     if (connectionTimedOut) return
                     cancelConnectionTimeout()
                     if (status != BluetoothGatt.GATT_SUCCESS) {
                         onStatus("Service discovery failed (code $status)")
                         return
                     }
-                    val lines = mutableListOf<String>()
+                    readQueue.clear()
+                    displayLines.clear()
                     bluetoothGatt.services.forEach { service ->
-                        lines.add("Service: ${service.uuid}")
+                        displayLines.add("Service: ${service.uuid}")
                         service.characteristics.forEach { characteristic ->
-                            val properties = characteristic.properties
+                            val props = characteristic.properties
                             val flags = mutableListOf<String>()
-                            if (properties and 0x02 != 0) flags.add("READ")
-                            if (properties and 0x10 != 0) flags.add("NOTIFY")
-                            if (properties and 0x20 != 0) flags.add("INDICATE")
-                            lines.add("  Characteristic: ${characteristic.uuid} · ${if (flags.isEmpty()) "no read/notify" else flags.joinToString("/")}")
+                            if (props and BluetoothGattCharacteristic.PROPERTY_READ != 0) flags.add("READ")
+                            if (props and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0) flags.add("NOTIFY")
+                            if (props and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0) flags.add("INDICATE")
+                            displayLines.add("  Characteristic: ${characteristic.uuid} · ${if (flags.isEmpty()) "no read/notify" else flags.joinToString("/")}")
+                            if (props and BluetoothGattCharacteristic.PROPERTY_READ != 0) readQueue.add(characteristic)
+                            if (props and (BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0) {
+                                enableUpdates(bluetoothGatt, characteristic)
+                            }
                         }
                     }
-                    onServices(lines)
-                    onStatus("Connected · ${bluetoothGatt.services.size} services found · inspection only")
+                    onServices(displayLines.toList())
+                    onStatus("Connected · ${bluetoothGatt.services.size} services · reading available data")
+                    readNext(bluetoothGatt)
+                }
+
+                @Deprecated("Deprecated on Android 13; retained for older devices")
+                override fun onCharacteristicRead(
+                    bluetoothGatt: BluetoothGatt,
+                    characteristic: BluetoothGattCharacteristic,
+                    status: Int
+                ) {
+                    handleReadResult(bluetoothGatt, characteristic, characteristic.value, status)
+                }
+
+                override fun onCharacteristicRead(
+                    bluetoothGatt: BluetoothGatt,
+                    characteristic: BluetoothGattCharacteristic,
+                    value: ByteArray,
+                    status: Int
+                ) {
+                    handleReadResult(bluetoothGatt, characteristic, value, status)
+                }
+
+                @Deprecated("Deprecated on Android 13; retained for older devices")
+                override fun onCharacteristicChanged(
+                    bluetoothGatt: BluetoothGatt,
+                    characteristic: BluetoothGattCharacteristic
+                ) {
+                    handleUpdate(characteristic, characteristic.value)
+                }
+
+                override fun onCharacteristicChanged(
+                    bluetoothGatt: BluetoothGatt,
+                    characteristic: BluetoothGattCharacteristic,
+                    value: ByteArray
+                ) {
+                    handleUpdate(characteristic, value)
                 }
             })
             if (connectedGatt == null) {
@@ -111,6 +155,82 @@ internal class ReadOnlyBleInspector(
         }
     }
 
+    @SuppressLint("MissingPermission")
+    private fun readNext(bluetoothGatt: BluetoothGatt) {
+        if (connectionTimedOut || gatt !== bluetoothGatt) return
+        val next = readQueue.pollFirst() ?: run {
+            onStatus("Connected · initial read complete · waiting for live updates")
+            return
+        }
+        try {
+            if (!bluetoothGatt.readCharacteristic(next)) {
+                displayLines.add("  Read unavailable: ${next.uuid}")
+                onServices(displayLines.toList())
+                readNext(bluetoothGatt)
+            }
+        } catch (_: SecurityException) {
+            onStatus("Bluetooth connect permission is required to read data")
+        }
+    }
+
+    private fun handleReadResult(
+        bluetoothGatt: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        value: ByteArray?,
+        status: Int
+    ) {
+        if (connectionTimedOut || gatt !== bluetoothGatt) return
+        appendValue(characteristic, value, status, "READ")
+        readNext(bluetoothGatt)
+    }
+
+    private fun handleUpdate(characteristic: BluetoothGattCharacteristic, value: ByteArray?) {
+        if (connectionTimedOut) return
+        appendValue(characteristic, value, BluetoothGatt.GATT_SUCCESS, "LIVE")
+    }
+
+    private fun appendValue(
+        characteristic: BluetoothGattCharacteristic,
+        value: ByteArray?,
+        status: Int,
+        source: String
+    ) {
+        val prefix = "  ${source} ${characteristic.uuid}: "
+        val line = if (status != BluetoothGatt.GATT_SUCCESS) {
+            prefix + "failed (code $status)"
+        } else if (value.isNullOrEmpty()) {
+            prefix + "empty value"
+        } else {
+            prefix + value.joinToString(" ") { "%02X".format(it) }
+        }
+        val oldIndex = displayLines.indexOfFirst { it.startsWith(prefix) }
+        if (oldIndex >= 0) displayLines[oldIndex] = line else displayLines.add(line)
+        onServices(displayLines.toList())
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun enableUpdates(bluetoothGatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+        try {
+            if (!bluetoothGatt.setCharacteristicNotification(characteristic, true)) return
+            val descriptor = characteristic.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")) ?: return
+            val value = if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0)
+                BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+            else BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            if (Build.VERSION.SDK_INT >= 33) {
+                bluetoothGatt.writeDescriptor(descriptor, value)
+            } else {
+                @Suppress("DEPRECATION")
+                descriptor.value = value
+                @Suppress("DEPRECATION")
+                bluetoothGatt.writeDescriptor(descriptor)
+            }
+        } catch (_: SecurityException) {
+            onStatus("Bluetooth permission is required to enable live read-only updates")
+        } catch (_: Exception) {
+            // Keep the connection and other readable characteristics available.
+        }
+    }
+
     private fun cancelConnectionTimeout() {
         connectionTimeout?.let(mainHandler::removeCallbacks)
         connectionTimeout = null
@@ -120,14 +240,9 @@ internal class ReadOnlyBleInspector(
     fun close() {
         connectionTimedOut = true
         cancelConnectionTimeout()
-        try {
-            gatt?.disconnect()
-        } catch (_: Exception) {
-        }
-        try {
-            gatt?.close()
-        } catch (_: Exception) {
-        }
+        readQueue.clear()
+        try { gatt?.disconnect() } catch (_: Exception) { }
+        try { gatt?.close() } catch (_: Exception) { }
         gatt = null
     }
 }
