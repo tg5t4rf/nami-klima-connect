@@ -85,17 +85,15 @@ class MainActivity : ComponentActivity() {
     private var scanStatus by mutableStateOf("Ready to scan nearby Bluetooth devices")
     private var currentScreen by mutableStateOf(AppScreen.Dashboard)
     private var useMph by mutableStateOf(false)
-    private var notificationsEnabled by mutableStateOf(true)
     private val preferences by lazy { getSharedPreferences("nami_settings", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         useMph = preferences.getBoolean("use_mph", false)
-        notificationsEnabled = preferences.getBoolean("notifications_enabled", true)
         permissionLauncher = registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
         ) { results ->
-            if (results.values.all { it }) startReadOnlyScan()
+            if (results.isNotEmpty() && results.values.all { it }) startReadOnlyScan()
             else {
                 isScanning = false
                 scanStatus = "Bluetooth scan permission was not granted"
@@ -113,8 +111,6 @@ class MainActivity : ComponentActivity() {
                         onScanClick = { requestScanPermissionAndStart() },
                         useMph = useMph,
                         onUnitChange = { useMph = it; preferences.edit().putBoolean("use_mph", it).apply() },
-                        notificationsEnabled = notificationsEnabled,
-                        onNotificationsChange = { notificationsEnabled = it; preferences.edit().putBoolean("notifications_enabled", it).apply() },
                         onOpenMaps = { openMaps() }
                     )
                 }
@@ -158,7 +154,7 @@ class MainActivity : ComponentActivity() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val key = result.device.address
                 val name = result.scanRecord?.deviceName ?: "Unnamed Bluetooth device"
-                val item = "$name · ${result.rssi} dBm"
+                val item = "$name · ${result.rssi} dBm · ${bluetoothSignalLabel(result.rssi)}"
                 runOnUiThread {
                     val position = devicePositions[key]
                     if (position == null) {
@@ -213,6 +209,15 @@ class MainActivity : ComponentActivity() {
         scanCallback = null
     }
 
+    override fun onStop() {
+        if (isScanning) {
+            stopReadOnlyScan()
+            isScanning = false
+            scanStatus = "Scan paused because the app is in the background"
+        }
+        super.onStop()
+    }
+
     override fun onDestroy() {
         stopReadOnlyScan()
         super.onDestroy()
@@ -229,8 +234,6 @@ private fun NamiApp(
     onScanClick: () -> Unit,
     useMph: Boolean,
     onUnitChange: (Boolean) -> Unit,
-    notificationsEnabled: Boolean,
-    onNotificationsChange: (Boolean) -> Unit,
     onOpenMaps: () -> Unit
 ) {
     Column(
@@ -242,14 +245,14 @@ private fun NamiApp(
                 Text("NAMI", color = White, fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
                 Text("KLIMA CONNECT", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
             }
-            Text("V 0.2.0", color = Muted, fontSize = 10.sp)
+            Text("V ${BuildConfig.VERSION_NAME}", color = Muted, fontSize = 10.sp)
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             when (screen) {
                 AppScreen.Dashboard -> DashboardScreen(scanStatus, foundDevices, isScanning, onScanClick, useMph, onNavigate)
                 AppScreen.History -> HistoryScreen(onNavigate)
                 AppScreen.Navigation -> NavigationScreen(onNavigate, onOpenMaps)
-                AppScreen.Settings -> SettingsScreen(useMph, onUnitChange, notificationsEnabled, onNotificationsChange, onNavigate)
+                AppScreen.Settings -> SettingsScreen(useMph, onUnitChange, onNavigate)
                 AppScreen.Scooter -> ScooterScreen(scanStatus, onNavigate, onScanClick, isScanning)
             }
         }
@@ -320,8 +323,8 @@ private fun HistoryScreen(onNavigate: (AppScreen) -> Unit) {
 private fun NavigationScreen(onNavigate: (AppScreen) -> Unit, onOpenMaps: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         ScreenTitle("NAVIGATION", "Route planning")
-        InfoPanel("Navigation setup", "A map and route planning can be added in a later stage. This version does not yet provide live maps, GPS tracking or turn-by-turn directions.")
-        Text("For safety, set your route before starting to ride. Do not use the phone while moving.", color = Muted, fontSize = 12.sp)
+        InfoPanel("Navigation setup", "Google Maps opens as a separate app. Enter your destination there. This app does not yet provide live scooter maps, GPS tracking or turn-by-turn directions.")
+        Text("Set your destination before starting to ride. Do not use the phone while moving.", color = Muted, fontSize = 12.sp)
         Button(onClick = onOpenMaps, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Red)) { Icon(Icons.Default.Directions, null); Text(" Open Google Maps") }
         Button(onClick = { onNavigate(AppScreen.Dashboard) }, colors = ButtonDefaults.buttonColors(containerColor = Red)) { Text("Back to dashboard") }
     }
@@ -330,7 +333,6 @@ private fun NavigationScreen(onNavigate: (AppScreen) -> Unit, onOpenMaps: () -> 
 @Composable
 private fun SettingsScreen(
     useMph: Boolean, onUnitChange: (Boolean) -> Unit,
-    notificationsEnabled: Boolean, onNotificationsChange: (Boolean) -> Unit,
     onNavigate: (AppScreen) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -342,13 +344,8 @@ private fun SettingsScreen(
                 Switch(checked = useMph, onCheckedChange = onUnitChange)
             }
         }
-        Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("App notifications", color = White, fontWeight = FontWeight.SemiBold)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Enable notifications", color = Muted, fontSize = 12.sp)
-                Switch(checked = notificationsEnabled, onCheckedChange = onNotificationsChange)
-            }
-        }
+        InfoPanel("Notifications", "Ride alerts are not implemented yet. This section will be enabled only when real notification features are available.")
+        InfoPanel("App information", "NAMI KLIMA CONNECT · Version ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
         InfoPanel("Scooter settings", "Only verified, safe information will be shown here. Motor, brake, speed-limit and riding-control commands are not available in this app.")
         Button(onClick = { onNavigate(AppScreen.Dashboard) }, colors = ButtonDefaults.buttonColors(containerColor = Red)) { Text("Save and return") }
     }
@@ -405,4 +402,11 @@ private fun MetricCard(modifier: Modifier, title: String, value: String, unit: S
         Text(value, color = White, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
         Text(unit, color = Muted, fontSize = 10.sp)
     }
+}
+
+internal fun bluetoothSignalLabel(rssi: Int): String = when {
+    rssi >= -60 -> "Strong signal"
+    rssi >= -75 -> "Medium signal"
+    rssi >= -90 -> "Weak signal"
+    else -> "Very weak signal"
 }
