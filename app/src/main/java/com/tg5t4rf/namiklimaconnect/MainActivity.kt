@@ -182,7 +182,13 @@ class MainActivity : ComponentActivity() {
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val key = result.device.address
-                val name = result.scanRecord?.deviceName ?: "Unnamed Bluetooth device"
+                val advertisedName = result.scanRecord?.deviceName
+                val platformName = try {
+                    result.device.name
+                } catch (_: SecurityException) {
+                    null
+                }
+                val name = bluetoothDeviceDisplayName(advertisedName, platformName)
                 val item = "$name · ${result.rssi} dBm · ${bluetoothSignalLabel(result.rssi)}"
                 runOnUiThread {
                     val position = devicePositions[key]
@@ -195,8 +201,9 @@ class MainActivity : ComponentActivity() {
             }
             override fun onScanFailed(errorCode: Int) {
                 runOnUiThread {
+                    stopReadOnlyScan()
                     isScanning = false
-                    scanStatus = "Bluetooth scan failed (code $errorCode)"
+                    scanStatus = "Bluetooth scan failed (code $errorCode). Try scanning again."
                 }
             }
         }
@@ -465,3 +472,9 @@ internal fun bluetoothSignalLabel(rssi: Int): String = when {
     rssi >= -90 -> "Weak signal"
     else -> "Very weak signal"
 }
+
+ 
+internal fun bluetoothDeviceDisplayName(advertisedName: String?, platformName: String?): String =
+    advertisedName?.trim()?.takeIf { it.isNotEmpty() }
+        ?: platformName?.trim()?.takeIf { it.isNotEmpty() }
+        ?: "Unnamed Bluetooth device"
