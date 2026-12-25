@@ -198,7 +198,7 @@ internal class ReadOnlyBleInspector(
         val prefix = "  ${source} ${characteristic.uuid}: "
         val line = if (status != BluetoothGatt.GATT_SUCCESS) {
             prefix + "failed (code $status)"
-        } else if (value.isNullOrEmpty()) {
+        } else if (value == null || value.isEmpty()) {
             prefix + "empty value"
         } else {
             prefix + value.joinToString(" ") { "%02X".format(it) }
