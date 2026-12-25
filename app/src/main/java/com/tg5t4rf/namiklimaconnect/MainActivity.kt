@@ -152,6 +152,8 @@ class MainActivity : ComponentActivity() {
         }
         if (isScanning) stopReadOnlyScan()
         bleInspector?.close()
+        gattServices.clear()
+        gattStatus = "Connecting to selected device…"
         bleInspector = ReadOnlyBleInspector(
             context = this,
             onStatus = { value -> runOnUiThread { gattStatus = value } },
@@ -249,6 +251,10 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         bleInspector?.close()
         bleInspector = null
+        gattServices.clear()
+        if (gattStatus.startsWith("Connected") || gattStatus.startsWith("Connecting")) {
+            gattStatus = "Disconnected · app moved to background"
+        }
         if (isScanning) {
             stopReadOnlyScan()
             isScanning = false
@@ -323,10 +329,19 @@ private fun DashboardScreen(
         Row(Modifier.fillMaxWidth().background(Color(0xFF241116), RoundedCornerShape(14.dp)).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Bluetooth, null, tint = Red)
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                Text("Scooter not connected", color = White, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (gattStatus.startsWith("Connected")) "Bluetooth device connected" else "Scooter not connected",
+                    color = White,
+                    fontWeight = FontWeight.SemiBold
+                )
                 Text("Read-only Bluetooth discovery", color = Muted, fontSize = 10.sp)
             }
-            Text("OFFLINE", color = Red, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(
+                if (gattStatus.startsWith("Connected")) "CONNECTED" else "OFFLINE",
+                color = if (gattStatus.startsWith("Connected")) Color(0xFF55C98A) else Red,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold
+            )
         }
         Button(onClick = onScanClick, enabled = !isScanning, modifier = Modifier.fillMaxWidth().height(48.dp),
             shape = RoundedCornerShape(13.dp), colors = ButtonDefaults.buttonColors(containerColor = Red, contentColor = White)) {
