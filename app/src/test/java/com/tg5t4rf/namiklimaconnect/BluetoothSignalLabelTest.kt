@@ -22,4 +22,17 @@ class BluetoothSignalLabelTest {
         assertEquals("Weak signal", bluetoothSignalLabel(-90))
         assertEquals("Very weak signal", bluetoothSignalLabel(-91))
     }
+    
+    @Test
+    fun prefersAdvertisedNameThenPlatformName() {
+        assertEquals("NAMI Klima", bluetoothDeviceDisplayName("NAMI Klima", "Other name"))
+        assertEquals("NAMI Klima", bluetoothDeviceDisplayName(null, "NAMI Klima"))
+    }
+
+    @Test
+    fun ignoresBlankNamesAndUsesFallback() {
+        assertEquals("NAMI Klima", bluetoothDeviceDisplayName("  ", " NAMI Klima "))
+        assertEquals("Unnamed Bluetooth device", bluetoothDeviceDisplayName(null, "  "))
+        assertEquals("Unnamed Bluetooth device", bluetoothDeviceDisplayName(null, null))
+    }
 }
